@@ -1,0 +1,30 @@
+# Swift / Xcode / macOS build outputs
+.build/
+.swiftpm/
+Package.resolved
+dist/
+*.zip
+*.dmg
+*.pkg
+*.app/
+*.dSYM/
+*.xcuserdata
+*.xccheckout
+DerivedData/
+
+# OS & Editor files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+*.swp
+*~
+
+# Local secrets / environment (never commit)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+auth.json
+cookies.txt
