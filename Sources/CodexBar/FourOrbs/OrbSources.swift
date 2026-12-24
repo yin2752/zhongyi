@@ -61,7 +61,7 @@ enum OrbFetchError: Error, Equatable, Sendable {
             return ("Cookie 格式有误", "请粘贴纯 Cookie 值（不含换行，格式如 __Secure-1PSID=...），或改用「从 Chrome 自动同步」。")
         case .authExpired(let code):
             if provider == .gemini {
-                return ("Cookie 已失效", "Google 返回登录态失效（HTTP \(code)）。请确认 Chrome 里 gemini.google.com/usage 处于登录状态后点刷新，或点「更新/切换」重新粘贴。")
+                return ("Cookie 已失效", "Google 短期登录态已过期（HTTP \(code)）。打开 Chrome 访问一次 gemini.google.com/usage 即可自动恢复（组件检测到 Chrome 后会自动刷新），或点「更新/切换」手动更新 Cookie。")
             }
             return ("认证失效", "服务端返回 HTTP \(code)，请检查登录状态或 API Key 后重试。")
         case .verificationRequired:
@@ -514,7 +514,27 @@ extension OrbSource {
     }
     #endif
 
-    private static func fetchGeminiWithCookie(_ rawCookie: String, persistRotation: Bool) async throws -> OrbSample {
+    private static func rotateGoogleCookies(_ existingCookie: String) async -> String? {
+        guard let url = URL(string: "https://accounts.google.com/RotateCookies") else { return nil }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        req.httpMethod = "POST"
+        req.httpShouldHandleCookies = false
+        req.setValue(existingCookie, forHTTPHeaderField: "Cookie")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("https://accounts.google.com", forHTTPHeaderField: "Origin")
+        req.setValue("https://accounts.google.com/", forHTTPHeaderField: "Referer")
+        req.httpBody = Data(#"[000,"-0000000000000000000"]"#.utf8)
+
+        let session = Self.makeEphemeralSession()
+        defer { session.invalidateAndCancel() }
+        guard let (_, response) = try? await session.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode)
+        else { return nil }
+        return Self.mergeSetCookies(existing: existingCookie, response: http)
+    }
+
+    private static func fetchGeminiWithCookieOnce(_ rawCookie: String, persistRotation: Bool) async throws -> (sample: OrbSample, finalCookie: String) {
         let normalized = Self.normalizeGeminiCookie(rawCookie)
         guard !normalized.isEmpty, normalized.contains("="), normalized.utf8.allSatisfy({ (32...126).contains($0) }) else {
             throw OrbFetchError.invalidCookieFormat
@@ -570,7 +590,7 @@ extension OrbSource {
                 if persistRotation, currentCookie != normalized {
                     sample.updatedSecret = currentCookie
                 }
-                return sample
+                return (sample, currentCookie)
             case .deniedAccount:
                 lastError = .authExpired(403)
                 continue
@@ -586,6 +606,27 @@ extension OrbSource {
         throw lastError
     }
 
+    private static func fetchGeminiWithCookie(
+        _ rawCookie: String,
+        persistRotation: Bool,
+        allowRotateFallback: Bool = true) async throws -> (sample: OrbSample, finalCookie: String)
+    {
+        do {
+            return try await Self.fetchGeminiWithCookieOnce(rawCookie, persistRotation: persistRotation)
+        } catch let err as OrbFetchError {
+            guard allowRotateFallback, case .authExpired = err else { throw err }
+            let normalized = Self.normalizeGeminiCookie(rawCookie)
+            guard let rotated = await Self.rotateGoogleCookies(normalized), rotated != normalized else {
+                throw err
+            }
+            var (sample, finalCookie) = try await Self.fetchGeminiWithCookieOnce(rotated, persistRotation: true)
+            if persistRotation {
+                sample.updatedSecret = finalCookie
+            }
+            return (sample, finalCookie)
+        }
+    }
+
     static func load(_ p: UsageProvider, secret: String) async throws -> OrbSample {
         try Task.checkCancellation()
         func local(_ relative: String) throws -> Data {
@@ -599,22 +640,69 @@ extension OrbSource {
         if p == .gemini {
             if secret == Self.chromeSyncSentinel {
                 #if os(macOS)
-                let headers: [String]
+                let (chromeHeaders, cachedHeader): ([String], String?)
                 do {
-                    headers = try await Task.detached(priority: .userInitiated) {
+                    chromeHeaders = try await Task.detached(priority: .userInitiated) {
                         try Self.loadChromeGeminiCookieHeaders()
+                    }.value
+                    cachedHeader = await Task.detached(priority: .utility) {
+                        OrbKeychain.load(account: OrbKeychain.geminiChromeCacheAccount)
                     }.value
                 } catch let err as OrbFetchError {
                     throw err
                 } catch {
                     throw OrbFetchError.chromeCookiesUnavailable
                 }
-                guard !headers.isEmpty else { throw OrbFetchError.chromeCookiesUnavailable }
+
+                var candidates = chromeHeaders
+                if let cached = cachedHeader, !cached.isEmpty, !candidates.contains(cached) {
+                    candidates.append(cached)
+                }
+                guard !candidates.isEmpty else { throw OrbFetchError.chromeCookiesUnavailable }
+
+                func cacheIfNeeded(_ cookie: String) {
+                    guard !cookie.isEmpty, cookie != cachedHeader else { return }
+                    Task.detached(priority: .utility) {
+                        OrbKeychain.save(cookie, account: OrbKeychain.geminiChromeCacheAccount)
+                    }
+                }
+
                 var lastError: OrbFetchError = .chromeCookiesUnavailable
-                for header in headers {
+                var authExpiredCandidates: [String] = []
+
+                // Pass 1: try fresh Chrome DB headers first, then cached rotated cookie (no RotateCookies yet).
+                for header in candidates {
                     try Task.checkCancellation()
                     do {
-                        return try await Self.fetchGeminiWithCookie(header, persistRotation: false)
+                        let outcome = try await Self.fetchGeminiWithCookie(
+                            header,
+                            persistRotation: true,
+                            allowRotateFallback: false)
+                        cacheIfNeeded(outcome.finalCookie)
+                        var sample = outcome.sample
+                        sample.updatedSecret = nil
+                        return sample
+                    } catch let err as OrbFetchError {
+                        lastError = err
+                        if err == .verificationRequired || err == .rateLimited || err == .networkError {
+                            throw err
+                        }
+                        if case .authExpired = err {
+                            authExpiredCandidates.append(header)
+                        }
+                    }
+                }
+
+                // Pass 2: if all candidates returned authExpired (e.g. Chrome closed overnight), attempt Google RotateCookies.
+                for header in authExpiredCandidates {
+                    try Task.checkCancellation()
+                    guard let rotated = await Self.rotateGoogleCookies(header), rotated != header else { continue }
+                    do {
+                        let outcome = try await Self.fetchGeminiWithCookieOnce(rotated, persistRotation: true)
+                        cacheIfNeeded(outcome.finalCookie)
+                        var sample = outcome.sample
+                        sample.updatedSecret = nil
+                        return sample
                     } catch let err as OrbFetchError {
                         lastError = err
                         if err == .verificationRequired || err == .rateLimited || err == .networkError {
@@ -627,7 +715,7 @@ extension OrbSource {
                 throw OrbFetchError.chromeCookiesUnavailable
                 #endif
             }
-            return try await Self.fetchGeminiWithCookie(secret, persistRotation: true)
+            return try await Self.fetchGeminiWithCookie(secret, persistRotation: true, allowRotateFallback: true).sample
         }
 
         let req: URLRequest
@@ -667,25 +755,38 @@ extension OrbSource {
 
 enum OrbKeychain {
     private static let service = "local.codexbar.fourorbs.desktop"
+    static let geminiChromeCacheAccount = "gemini-chrome-cache"
 
     static func save(_ value: String, for provider: UsageProvider) {
-        delete(provider)
+        save(value, account: provider.rawValue)
+    }
+
+    static func load(_ provider: UsageProvider) -> String? {
+        load(account: provider.rawValue)
+    }
+
+    static func delete(_ provider: UsageProvider) {
+        delete(account: provider.rawValue)
+    }
+
+    static func save(_ value: String, account: String) {
+        delete(account: account)
         guard let data = value.data(using: .utf8), !data.isEmpty else { return }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: provider.rawValue,
+            kSecAttrAccount as String: account,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
             kSecValueData as String: data,
         ]
         SecItemAdd(query as CFDictionary, nil)
     }
 
-    static func load(_ provider: UsageProvider) -> String? {
+    static func load(account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: provider.rawValue,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
@@ -697,11 +798,11 @@ enum OrbKeychain {
         return value
     }
 
-    static func delete(_ provider: UsageProvider) {
+    static func delete(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: provider.rawValue,
+            kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
     }

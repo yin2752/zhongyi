@@ -59,6 +59,18 @@ import CodexBarCore
     func needsFullDiskAccess(_ p: UsageProvider) -> Bool {
         p == .gemini && failed[.gemini] == .chromeDiskAccessDenied
     }
+    func needsChromeGeminiPage(_ p: UsageProvider) -> Bool {
+        guard p == .gemini, isGeminiChromeSync, let err = failed[.gemini] else { return false }
+        switch err {
+        case .authExpired, .verificationRequired, .chromeCookiesUnavailable:
+            return true
+        default:
+            return false
+        }
+    }
+    var shouldAutoRefreshGeminiOnChromeActivity: Bool {
+        isGeminiChromeSync && (samples[.gemini] == nil || failed[.gemini] != nil)
+    }
 
     init(load: @escaping Loader = OrbSource.load) { self.load = load }
 
@@ -205,6 +217,7 @@ import CodexBarCore
         if p == .gemini {
             defaults.removeObject(forKey: Self.geminiModeKey)
             OrbKeychain.delete(.gemini)
+            OrbKeychain.delete(account: OrbKeychain.geminiChromeCacheAccount)
         } else if p == .deepseek {
             OrbKeychain.delete(.deepseek)
         }
@@ -355,6 +368,7 @@ import CodexBarCore
             let value = OrbSource.normalizeGeminiCookie(field.stringValue)
             guard !value.isEmpty else { return }
             defaults.set("manual", forKey: Self.geminiModeKey)
+            OrbKeychain.delete(account: OrbKeychain.geminiChromeCacheAccount)
             if remember.state == .on {
                 OrbKeychain.save(value, for: .gemini)
             } else {

@@ -322,6 +322,9 @@ final class FourOrbController: NSObject {
     private var localKeyMonitor: Any?
     private var detailOpenedAt: Date = .distantPast
     private var wakeRefreshTask: Task<Void, Never>?
+    private var chromeRefreshTask: Task<Void, Never>?
+    private var lastChromeRefreshTriggerAt: Date = .distantPast
+    private var lastFrontmostBundleID: String?
     private var appearanceObservation: NSKeyValueObservation?
     private var lastAppliedDarkMode: Bool?
     private var timer: Timer?
@@ -373,6 +376,11 @@ final class FourOrbController: NSObject {
             self,
             selector: #selector(self.otherAppActivated(_:)),
             name: NSWorkspace.didActivateApplicationNotification,
+            object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(self.appDidLaunch(_:)),
+            name: NSWorkspace.didLaunchApplicationNotification,
             object: nil)
 
         self.appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
@@ -623,6 +631,9 @@ final class FourOrbController: NSObject {
                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
                     NSWorkspace.shared.open(url)
                 }
+            } : nil,
+            onOpenGeminiInChrome: self.links.needsChromeGeminiPage(provider) ? { [weak self] in
+                self?.openGeminiUsageInChrome()
             } : nil,
             onDisconnect: { [weak self] in
                 guard let self else { return }
@@ -941,7 +952,7 @@ final class FourOrbController: NSObject {
     @objc private func systemThemeChanged() {
         self.syncSystemAppearance()
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(nanoseconds: 250_000_000)
             self?.syncSystemAppearance()
         }
     }
@@ -951,27 +962,78 @@ final class FourOrbController: NSObject {
         self.wakeRefreshTask?.cancel()
         self.wakeRefreshTask = Task { @MainActor [weak self] in
             // Coalesce didWake + screensDidWake + screenIsUnlocked, cancel any pre-sleep hung CLI job, then refresh and retry.
-            try? await Task.sleep(for: .milliseconds(800))
+            try? await Task.sleep(nanoseconds: 800_000_000)
             guard !Task.isCancelled, let self else { return }
             self.syncSystemAppearance()
             self.links.refreshOnWake()
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard !Task.isCancelled else { return }
             self.syncSystemAppearance()
             self.links.retryTransientFailures()
-            try? await Task.sleep(for: .seconds(12))
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
             guard !Task.isCancelled else { return }
             self.links.retryTransientFailures()
         }
     }
 
+    private func openGeminiUsageInChrome() {
+        guard let url = URL(string: "https://gemini.google.com/usage") else { return }
+        self.dismissDetail()
+        if let chromeURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.open([url], withApplicationAt: chromeURL, configuration: config)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+        self.scheduleChromeGeminiRefresh(delays: [5, 12, 25], force: true)
+    }
+
+    private func scheduleChromeGeminiRefresh(delays: [Int], force: Bool = false) {
+        guard self.links.isGeminiChromeSync else { return }
+        if !force, Date().timeIntervalSince(self.lastChromeRefreshTriggerAt) < 20 { return }
+        self.lastChromeRefreshTriggerAt = Date()
+        self.chromeRefreshTask?.cancel()
+        self.chromeRefreshTask = Task { @MainActor [weak self] in
+            var previous = 0
+            for delay in delays {
+                let delta = max(1, delay - previous)
+                previous = delay
+                try? await Task.sleep(nanoseconds: UInt64(delta) * 1_000_000_000)
+                guard !Task.isCancelled, let self, self.links.isGeminiChromeSync else { return }
+                if !force && !self.links.shouldAutoRefreshGeminiOnChromeActivity { return }
+                self.links.refresh(.gemini)
+            }
+        }
+    }
+
+    @objc private func appDidLaunch(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.bundleIdentifier == "com.google.Chrome"
+        else { return }
+        self.scheduleChromeGeminiRefresh(delays: [3, 10, 25], force: true)
+    }
+
     @objc private func otherAppActivated(_ notification: Notification) {
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        let newBundleID = app?.bundleIdentifier
+        let previousBundleID = self.lastFrontmostBundleID
+        self.lastFrontmostBundleID = newBundleID
+
+        if newBundleID == "com.google.Chrome", self.links.shouldAutoRefreshGeminiOnChromeActivity {
+            self.scheduleChromeGeminiRefresh(delays: [4, 14])
+        } else if previousBundleID == "com.google.Chrome",
+                  newBundleID != "com.google.Chrome",
+                  self.links.shouldAutoRefreshGeminiOnChromeActivity
+        {
+            // User just left Chrome after refreshing gemini.google.com/usage; pick up newly flushed cookies immediately.
+            self.scheduleChromeGeminiRefresh(delays: [2, 8], force: true)
+        }
+
         guard self.detailPanel?.isVisible == true,
               Date().timeIntervalSince(self.detailOpenedAt) > 0.25
         else { return }
-        if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-           app.processIdentifier == getpid()
-        {
+        if app?.processIdentifier == getpid() {
             return
         }
         self.dismissDetail()

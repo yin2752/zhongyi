@@ -376,6 +376,7 @@ struct DesktopOrbDetailView: View {
     let onConnect: () -> Void
     let onReconfigure: (() -> Void)?
     let onOpenDiskAccess: (() -> Void)?
+    let onOpenGeminiInChrome: (() -> Void)?
     let onDisconnect: () -> Void
     let onClose: () -> Void
 
@@ -513,6 +514,20 @@ struct DesktopOrbDetailView: View {
                                 Image(systemName: "lock.shield")
                                     .font(.system(size: 11.5, weight: .semibold))
                                 Text("打开完全磁盘访问权限设置")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6.5)
+                            .background(Color.accentColor.opacity(0.75), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    } else if let onOpenGeminiInChrome = self.onOpenGeminiInChrome {
+                        Button(action: onOpenGeminiInChrome) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text("在 Chrome 打开 Gemini 用量页")
                                     .font(.system(size: 12, weight: .semibold))
                             }
                             .foregroundStyle(.white)

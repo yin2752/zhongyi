@@ -1,7 +1,26 @@
 import Foundation
 
 package enum BoundedTaskJoinTiming {
-    @TaskLocal package static var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    @TaskLocal package static var customSleep: (@Sendable (Duration) async throws -> Void)?
+
+    package static var sleep: @Sendable (Duration) async throws -> Void {
+        Self.customSleep ?? Self.defaultSleep
+    }
+
+    package static func nanoseconds(from duration: Duration) -> UInt64 {
+        let (seconds, attoseconds) = duration.components
+        guard seconds >= 0 else { return 0 }
+        let secNanos = UInt64(seconds).multipliedReportingOverflow(by: 1_000_000_000)
+        guard !secNanos.overflow else { return UInt64.max }
+        let fracNanos = UInt64(max(0, attoseconds / 1_000_000_000))
+        let total = secNanos.partialValue.addingReportingOverflow(fracNanos)
+        return total.overflow ? UInt64.max : total.partialValue
+    }
+
+    @inline(never)
+    package static func defaultSleep(_ duration: Duration) async throws {
+        try await Task.sleep(nanoseconds: Self.nanoseconds(from: duration))
+    }
 }
 
 package enum BoundedTaskJoinOutcome<Value: Sendable> {
@@ -17,6 +36,7 @@ package final class BoundedTaskJoin<Value: Sendable>: @unchecked Sendable {
     private var continuation: CheckedContinuation<BoundedTaskJoinOutcome<Value>, Never>?
     private var observerTask: Task<Void, Never>?
     private var timeoutTask: Task<Void, Never>?
+    private var timeoutWorkItem: DispatchWorkItem?
 
     package init(sourceTask: Task<Value, Error>) {
         self.sourceTask = sourceTask
@@ -24,10 +44,11 @@ package final class BoundedTaskJoin<Value: Sendable>: @unchecked Sendable {
 
     package func value(
         joinGrace: Duration?,
-        sleep: @escaping @Sendable (Duration) async throws -> Void = BoundedTaskJoinTiming.sleep)
+        sleep: (@Sendable (Duration) async throws -> Void)? = nil)
         async -> BoundedTaskJoinOutcome<Value>
     {
-        await withTaskCancellationHandler {
+        let resolvedCustomSleep = sleep ?? BoundedTaskJoinTiming.customSleep
+        return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 self.lock.lock()
                 if let outcome = self.outcome {
@@ -47,14 +68,28 @@ package final class BoundedTaskJoin<Value: Sendable>: @unchecked Sendable {
                     }
                 }
                 if let joinGrace {
-                    self.timeoutTask = Task { [weak self] in
-                        do {
-                            if joinGrace > .zero {
-                                try await sleep(joinGrace)
+                    if let resolvedCustomSleep {
+                        self.timeoutTask = Task { [weak self] in
+                            do {
+                                if joinGrace > .zero {
+                                    try await resolvedCustomSleep(joinGrace)
+                                }
+                                self?.resolve(.timedOut, cancelSource: true)
+                            } catch {
+                                // The source completed or the caller canceled the race.
                             }
+                        }
+                    } else {
+                        let workItem = DispatchWorkItem { [weak self] in
                             self?.resolve(.timedOut, cancelSource: true)
-                        } catch {
-                            // The source completed or the caller canceled the race.
+                        }
+                        self.timeoutWorkItem = workItem
+                        let nanos = BoundedTaskJoinTiming.nanoseconds(from: joinGrace)
+                        let delaySeconds = Double(nanos) / 1_000_000_000.0
+                        if delaySeconds <= 0 {
+                            DispatchQueue.global().async(execute: workItem)
+                        } else {
+                            DispatchQueue.global().asyncAfter(deadline: .now() + delaySeconds, execute: workItem)
                         }
                     }
                 }
@@ -77,8 +112,10 @@ package final class BoundedTaskJoin<Value: Sendable>: @unchecked Sendable {
         self.continuation = nil
         let observerTask = self.observerTask
         let timeoutTask = self.timeoutTask
+        let timeoutWorkItem = self.timeoutWorkItem
         self.observerTask = nil
         self.timeoutTask = nil
+        self.timeoutWorkItem = nil
         self.lock.unlock()
 
         // Cancellation handlers can block. Publish the result and request source
@@ -90,5 +127,6 @@ package final class BoundedTaskJoin<Value: Sendable>: @unchecked Sendable {
         }
         observerTask?.cancel()
         timeoutTask?.cancel()
+        timeoutWorkItem?.cancel()
     }
 }
