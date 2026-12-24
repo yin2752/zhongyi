@@ -16,7 +16,7 @@
 - **平时极简，点击看详情**：桌面常驻仅显示四枚带颜色状态的图标与剩余百分比数字（绿 ≥70%、黄 30–70%、红 <30%）；单击任意图标展开详情悬浮卡片，查看各时间窗口（5 小时 / 每周）进度条与重置倒计时。
 - **Gemini Chrome 自动续期与秒刷新**：Chrome 模式下缓存 Google 返回的 `Set-Cookie` 续期结果并在短期令牌过期时自动尝试 `RotateCookies` 保活；监听 Chrome 启动与切换事件，打开 Chrome 后自动秒刷新 Gemini 额度，并在需要时提供一键跳转 Chrome 用量页恢复按钮。
 - **息屏亮屏自动刷新**：自动监听系统休眠唤醒、息屏亮屏、解锁屏幕与定时轮询，亮屏后自动清理陈旧任务并刷新额度；网络未就绪时自动短间隔重试并保留最近有效值。
-- **开机自启与持久化**：凭据安全保存在 macOS 本机钥匙串，重启后自动恢复连接。
+- **开机自启与无弹窗持久化**：手动凭据与续期缓存保存在仅当前用户可读写的 `0600` 本机私有文件（`~/Library/Application Support/CodexBarFourOrbs/credentials.json`），重启自动恢复且彻底避免自签名 App 反复弹出钥匙串密码框。
 
 ## 支持的模型与数据来源
 
@@ -29,7 +29,7 @@
 
 ## 快速安装（推荐直接下载 Release）
 
-1. 前往本仓库右侧 [**Releases**](https://github.com/yin2752/zhongyi/releases) 下载最新的 `CodexBar-Four-Orbs-v5.5-macOS-arm64.zip`。
+1. 前往本仓库右侧 [**Releases**](https://github.com/yin2752/zhongyi/releases) 下载最新的 `CodexBar-Four-Orbs-v5.6-macOS-arm64.zip`。
 2. 解压后将 **`CodexBar Four Orbs.app`** 拖入 **`/Applications`（应用程序）** 文件夹。
 3. 首次打开若提示来自未识别开发者，右键点击 App 选择「打开」，或在终端执行：
    ```bash
@@ -61,7 +61,7 @@ chmod +x scripts/package-app.sh
 ./scripts/package-app.sh release
 ```
 
-打包产物将生成在 `dist/CodexBar Four Orbs.app` 及 `dist/CodexBar-Four-Orbs-v5.5-macOS-arm64.zip`。
+打包产物将生成在 `dist/CodexBar Four Orbs.app` 及 `dist/CodexBar-Four-Orbs-v5.6-macOS-arm64.zip`。
 
 ## 扩展更多 AI 模型
 

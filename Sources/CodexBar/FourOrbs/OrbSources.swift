@@ -753,9 +753,42 @@ extension OrbSource {
     }
 }
 
+/// Private owner-only (0600) local credential store under ~/Library/Application Support/CodexBarFourOrbs/.
+/// Completely avoids macOS Legacy Login Keychain password prompt loops on ad-hoc signed builds.
 enum OrbKeychain {
-    private static let service = "local.codexbar.fourorbs.desktop"
     static let geminiChromeCacheAccount = "gemini-chrome-cache"
+    private static let lock = NSLock()
+
+    private static var storeDirectory: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport.appendingPathComponent("CodexBarFourOrbs", isDirectory: true)
+    }
+
+    private static var storeFileURL: URL {
+        storeDirectory.appendingPathComponent("credentials.json")
+    }
+
+    private static func readStoreUnlocked() -> [String: String] {
+        guard let data = try? Data(contentsOf: storeFileURL),
+              let dict = try? JSONDecoder().decode([String: String].self, from: data)
+        else { return [:] }
+        return dict
+    }
+
+    private static func writeStoreUnlocked(_ dict: [String: String]) {
+        let fm = FileManager.default
+        let dir = storeDirectory
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } else {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        }
+        guard let data = try? JSONEncoder().encode(dict) else { return }
+        let fileURL = storeFileURL
+        try? data.write(to: fileURL, options: [.atomic])
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+    }
 
     static func save(_ value: String, for provider: UsageProvider) {
         save(value, account: provider.rawValue)
@@ -770,40 +803,32 @@ enum OrbKeychain {
     }
 
     static func save(_ value: String, account: String) {
-        delete(account: account)
-        guard let data = value.data(using: .utf8), !data.isEmpty else { return }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-            kSecValueData as String: data,
-        ]
-        SecItemAdd(query as CFDictionary, nil)
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.lock()
+        defer { lock.unlock() }
+        var dict = readStoreUnlocked()
+        if trimmed.isEmpty {
+            dict.removeValue(forKey: account)
+        } else {
+            dict[account] = trimmed
+        }
+        writeStoreUnlocked(dict)
     }
 
     static func load(account: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data,
-              let value = String(data: data, encoding: .utf8),
-              !value.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        let dict = readStoreUnlocked()
+        guard let value = dict[account], !value.isEmpty else { return nil }
         return value
     }
 
     static func delete(account: String) {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
+        lock.lock()
+        defer { lock.unlock() }
+        var dict = readStoreUnlocked()
+        if dict.removeValue(forKey: account) != nil {
+            writeStoreUnlocked(dict)
+        }
     }
 }

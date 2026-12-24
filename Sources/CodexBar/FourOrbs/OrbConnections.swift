@@ -331,9 +331,9 @@ import CodexBarCore
         alert.window.level = .modalPanel
         if p == .gemini {
             alert.messageText = "连接 Gemini App 聊天额度"
-            alert.informativeText = "推荐选择「从 Chrome 自动同步」：自动读取本机 Chrome 的 gemini.google.com 登录态（首次会弹系统钥匙串授权，点「始终允许」后可长期自动刷新，不再因 Google 轮换 Cookie 失效）。\n\n也可以在下方手动粘贴 Cookie 值："
-            alert.addButton(withTitle: "从 Chrome 自动同步（推荐）")
-            alert.addButton(withTitle: "使用手动 Cookie")
+            alert.informativeText = "方式一（推荐 · 零系统权限 / 零钥匙串弹窗）：在下方粘贴一次 gemini.google.com 的 Cookie 值，插件会保存在本机私有文件并自动续期保活。\n\n方式二：选择「从 Chrome 自动同步」（需在系统设置授予完全磁盘访问权限及 Chrome Safe Storage 钥匙串访问）。"
+            alert.addButton(withTitle: "使用手动 Cookie（推荐）")
+            alert.addButton(withTitle: "从 Chrome 自动同步")
             alert.addButton(withTitle: "取消")
         } else {
             alert.messageText = "连接 DeepSeek API 余额"
@@ -344,8 +344,8 @@ import CodexBarCore
 
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 330, height: 56))
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 28, width: 330, height: 26))
-        field.placeholderString = p == .gemini ? "手动方式：粘贴 Cookie 值（可含或不含 Cookie: 前缀）" : "DeepSeek API Key（sk-...）"
-        let remember = NSButton(checkboxWithTitle: "保存到本机钥匙串（重启后自动恢复）", target: nil, action: nil)
+        field.placeholderString = p == .gemini ? "粘贴 Cookie 值（可含或不含 Cookie: 前缀）" : "DeepSeek API Key（sk-...）"
+        let remember = NSButton(checkboxWithTitle: "保存到本机私有配置（重启自动恢复，不弹钥匙串）", target: nil, action: nil)
         remember.frame = NSRect(x: 0, y: 0, width: 330, height: 22)
         remember.state = .on
         container.addSubview(field)
@@ -357,14 +357,14 @@ import CodexBarCore
 
         let response = alert.runModal()
         if p == .gemini {
-            if response == .alertFirstButtonReturn {
+            if response == .alertSecondButtonReturn {
                 defaults.set("chrome", forKey: Self.geminiModeKey)
                 OrbKeychain.delete(.gemini)
                 setPreferredEnabled(.gemini, true)
                 replaceSecret(.gemini, value: OrbSource.chromeSyncSentinel)
                 return
             }
-            guard response == .alertSecondButtonReturn else { return }
+            guard response == .alertFirstButtonReturn else { return }
             let value = OrbSource.normalizeGeminiCookie(field.stringValue)
             guard !value.isEmpty else { return }
             defaults.set("manual", forKey: Self.geminiModeKey)
