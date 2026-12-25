@@ -189,6 +189,37 @@ enum DesktopWidgetIconStyle: String, CaseIterable {
     }
 }
 
+enum DesktopRefreshInterval: Int, CaseIterable {
+    case sec30 = 30
+    case min1 = 60
+    case min2 = 120
+    case min5 = 300
+
+    var seconds: TimeInterval { TimeInterval(self.rawValue) }
+
+    var menuTitle: String {
+        switch self {
+        case .sec30: "每 30 秒（实时）"
+        case .min1: "每 1 分钟（推荐）"
+        case .min2: "每 2 分钟"
+        case .min5: "每 5 分钟（省流）"
+        }
+    }
+
+    var footerLabel: String {
+        switch self {
+        case .sec30: "每 30 秒自动刷新"
+        case .min1: "每 1 分钟自动刷新"
+        case .min2: "每 2 分钟自动刷新"
+        case .min5: "每 5 分钟自动刷新"
+        }
+    }
+
+    static func closest(to seconds: TimeInterval) -> Self {
+        Self.allCases.min { abs($0.seconds - seconds) < abs($1.seconds - seconds) } ?? .min1
+    }
+}
+
 // MARK: - Desktop Widget View (2x2 & 1x4)
 
 struct DesktopOrbWidgetView: View {
@@ -372,6 +403,7 @@ struct DesktopOrbDetailView: View {
     let isConnected: Bool
     let isPending: Bool
     let showingDemo: Bool
+    let refreshIntervalLabel: String
     let onRefresh: () -> Void
     let onConnect: () -> Void
     let onReconfigure: (() -> Void)?
@@ -489,7 +521,7 @@ struct DesktopOrbDetailView: View {
                         Text("演示模式")
                             .foregroundStyle(Color.yellow.opacity(0.88))
                     } else if self.isConnected {
-                        Text("每 5 分钟自动刷新")
+                        Text(self.refreshIntervalLabel)
                     }
                 }
                 .font(.system(size: 10.5))

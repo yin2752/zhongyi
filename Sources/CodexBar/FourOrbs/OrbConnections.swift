@@ -51,7 +51,8 @@ import CodexBarCore
     private var lastFetchAttempt: [UsageProvider:Date] = [:]
     private let defaults = UserDefaults.standard
     private static let geminiModeKey = "fourOrbs.gemini.mode"
-    static let refreshInterval: TimeInterval = 5 * 60
+    private static let refreshIntervalKey = "fourOrbs.refreshIntervalSeconds"
+    private(set) var refreshInterval: TimeInterval
     var changed: (() -> Void)?
     var enabled: Set<UsageProvider> { Set(secrets.keys).union(cockpitActive || axReader != nil || automatic != nil || desktop != nil || importing ? [.antigravity] : []) }
     var pending: Set<UsageProvider> { Set(jobs.keys) }
@@ -72,7 +73,30 @@ import CodexBarCore
         isGeminiChromeSync && (samples[.gemini] == nil || failed[.gemini] != nil)
     }
 
-    init(load: @escaping Loader = OrbSource.load) { self.load = load }
+    init(load: @escaping Loader = OrbSource.load) {
+        self.load = load
+        let saved = UserDefaults.standard.double(forKey: Self.refreshIntervalKey)
+        self.refreshInterval = saved >= 15 ? saved : 60
+    }
+
+    func setRefreshInterval(_ seconds: TimeInterval) {
+        let clamped = max(15, seconds)
+        self.refreshInterval = clamped
+        self.defaults.set(clamped, forKey: Self.refreshIntervalKey)
+        self.automatic?.updateInterval(clamped)
+        self.tick()
+        self.changed?()
+    }
+
+    func refreshIfOlderThan(_ minAge: TimeInterval, provider: UsageProvider? = nil, now: Date = Date()) {
+        let targets: [UsageProvider] = if let provider { [provider] } else { UsageOrbReading.order }
+        for p in targets where enabled.contains(p) && jobs[p] == nil {
+            let lastAttempt = lastFetchAttempt[p] ?? samples[p]?.snapshot.updatedAt ?? .distantPast
+            if now.timeIntervalSince(lastAttempt) >= minAge {
+                refresh(p)
+            }
+        }
+    }
 
     private func prefKey(_ p: UsageProvider) -> String { "fourOrbs.enabled.\(p.rawValue)" }
 
@@ -88,7 +112,7 @@ import CodexBarCore
     func restoreSavedConnections() {
         #if !COCKPIT_REVIEW && !COCKPIT_ONCE
         if isPreferredEnabled(.antigravity, defaultValue: true), !enabled.contains(.antigravity) {
-            startAutomatic(OrbAutomaticQuota(query: AntigravityOrbCLI.fetch, now: Date.init))
+            startAutomatic(OrbAutomaticQuota(query: AntigravityOrbCLI.fetch, now: Date.init, interval: self.refreshInterval))
         }
         let codexAuth = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/auth.json")
         if isPreferredEnabled(.codex, defaultValue: FileManager.default.fileExists(atPath: codexAuth.path)),
@@ -313,7 +337,7 @@ import CodexBarCore
         #else
         if p == .antigravity {
             setPreferredEnabled(.antigravity, true)
-            startAutomatic(OrbAutomaticQuota(query: AntigravityOrbCLI.fetch, now: Date.init))
+            startAutomatic(OrbAutomaticQuota(query: AntigravityOrbCLI.fetch, now: Date.init, interval: self.refreshInterval))
             return
         }
         if p == .codex {
@@ -492,7 +516,7 @@ import CodexBarCore
         }
         for p in [UsageProvider.gemini, .codex, .deepseek] where secrets[p] != nil && jobs[p] == nil {
             let last = lastFetchAttempt[p] ?? .distantPast
-            if date.timeIntervalSince(last) >= Self.refreshInterval {
+            if date.timeIntervalSince(last) >= self.refreshInterval {
                 refresh(p)
             }
         }
@@ -500,6 +524,7 @@ import CodexBarCore
 
     private func queryCLI(_ source: OrbAutomaticQuota) {
         guard jobs[.antigravity] == nil else { return }
+        lastFetchAttempt[.antigravity] = Date()
         source.started()
         jobs[.antigravity] = Task { [weak self] in
             guard !Task.isCancelled else { return }

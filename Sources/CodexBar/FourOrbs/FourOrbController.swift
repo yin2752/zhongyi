@@ -327,6 +327,7 @@ final class FourOrbController: NSObject {
     private var lastFrontmostBundleID: String?
     private var appearanceObservation: NSKeyValueObservation?
     private var lastAppliedDarkMode: Bool?
+    private var activityToken: NSObjectProtocol?
     private var timer: Timer?
 
     #if COCKPIT_REVIEW || COCKPIT_ONCE
@@ -382,6 +383,16 @@ final class FourOrbController: NSObject {
             selector: #selector(self.appDidLaunch(_:)),
             name: NSWorkspace.didLaunchApplicationNotification,
             object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(self.activeSpaceDidChange),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil)
+
+        // Prevent macOS App Nap from deferring our lightweight background refresh timer while still allowing idle sleep.
+        self.activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Keep desktop AI quota widget refreshes timely")
 
         self.appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
@@ -595,6 +606,9 @@ final class FourOrbController: NSObject {
             return
         }
         self.selected = provider
+        if !self.demo, self.links.enabled.contains(provider) {
+            self.links.refreshIfOlderThan(12, provider: provider)
+        }
         self.widgetHost?.rootView = self.makeWidgetView()
         self.renderDetailPanel()
     }
@@ -614,6 +628,7 @@ final class FourOrbController: NSObject {
             isConnected: self.links.enabled.contains(provider),
             isPending: self.links.pending.contains(provider),
             showingDemo: self.demo,
+            refreshIntervalLabel: DesktopRefreshInterval.closest(to: self.links.refreshInterval).footerLabel,
             onRefresh: { [weak self] in
                 self?.links.refresh(provider)
             },
@@ -815,6 +830,19 @@ final class FourOrbController: NSObject {
         refreshItem.isEnabled = !self.demo && !self.links.enabled.isEmpty
         menu.addItem(refreshItem)
 
+        let freqItem = NSMenuItem(title: "自动刷新频率", action: nil, keyEquivalent: "")
+        let freqMenu = NSMenu()
+        let currentFreq = DesktopRefreshInterval.closest(to: self.links.refreshInterval)
+        for option in DesktopRefreshInterval.allCases {
+            let item = NSMenuItem(title: option.menuTitle, action: #selector(self.selectRefreshIntervalAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option.rawValue
+            item.state = currentFreq == option ? .on : .off
+            freqMenu.addItem(item)
+        }
+        freqItem.submenu = freqMenu
+        menu.addItem(freqItem)
+
         let connMenuItem = NSMenuItem(title: "连接管理", action: nil, keyEquivalent: "")
         let submenu = NSMenu()
         for provider in UsageOrbReading.order {
@@ -870,6 +898,12 @@ final class FourOrbController: NSObject {
         self.links.refreshAll()
     }
 
+    @objc private func selectRefreshIntervalAction(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? Int,
+              let chosen = DesktopRefreshInterval(rawValue: raw) else { return }
+        self.links.setRefreshInterval(chosen.seconds)
+    }
+
     @objc private func toggleProviderConnection(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let provider = UsageOrbReading.order.first(where: { $0.rawValue == raw }) else { return }
@@ -891,6 +925,10 @@ final class FourOrbController: NSObject {
         self.dismissDetail()
         self.timer?.invalidate()
         self.timer = nil
+        if let token = self.activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            self.activityToken = nil
+        }
         NSApp.terminate(nil)
     }
 
@@ -906,7 +944,7 @@ final class FourOrbController: NSObject {
 
     private func startPeriodicTimer() {
         self.timer?.invalidate()
-        let t = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.syncSystemAppearance()
@@ -923,6 +961,7 @@ final class FourOrbController: NSObject {
                 }
             }
         }
+        t.tolerance = 1.0
         RunLoop.main.add(t, forMode: .common)
         self.timer = t
     }
@@ -1014,11 +1053,22 @@ final class FourOrbController: NSObject {
         self.scheduleChromeGeminiRefresh(delays: [3, 10, 25], force: true)
     }
 
+    @objc private func activeSpaceDidChange() {
+        guard !self.demo else { return }
+        self.syncSystemAppearance()
+        self.links.refreshIfOlderThan(20)
+    }
+
     @objc private func otherAppActivated(_ notification: Notification) {
         let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
         let newBundleID = app?.bundleIdentifier
         let previousBundleID = self.lastFrontmostBundleID
         self.lastFrontmostBundleID = newBundleID
+
+        if newBundleID == "com.apple.finder", !self.demo {
+            // Returning to Desktop: refresh any reading older than 20s so desktop numbers are up to date.
+            self.links.refreshIfOlderThan(20)
+        }
 
         if newBundleID == "com.google.Chrome", self.links.shouldAutoRefreshGeminiOnChromeActivity {
             self.scheduleChromeGeminiRefresh(delays: [4, 14])

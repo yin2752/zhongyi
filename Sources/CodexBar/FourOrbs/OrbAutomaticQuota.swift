@@ -18,15 +18,28 @@ extension OrbSample {
     typealias Query = @Sendable () async throws -> Data
     let query: Query
     let now: () -> Date
-    static let interval: TimeInterval = 5 * 60
+    static let defaultInterval: TimeInterval = 60
     static let failureRetryInterval: TimeInterval = 20
     static let staleThreshold: TimeInterval = 30 * 60
+    private(set) var interval: TimeInterval
     private(set) var due: Date?
     private(set) var failure: AntigravityOrbCLI.Failure?
 
-    init(query: @escaping Query, now: @escaping () -> Date) {
+    init(query: @escaping Query, now: @escaping () -> Date, interval: TimeInterval = OrbAutomaticQuota.defaultInterval) {
         self.query = query
         self.now = now
+        self.interval = max(15, interval)
+    }
+
+    func updateInterval(_ newInterval: TimeInterval) {
+        let clamped = max(15, newInterval)
+        self.interval = clamped
+        if let existingDue = self.due, self.failure == nil {
+            let maxAllowedDue = self.now().addingTimeInterval(clamped)
+            if existingDue > maxAllowedDue {
+                self.due = maxAllowedDue
+            }
+        }
     }
 
     func started() {
@@ -36,8 +49,8 @@ extension OrbSample {
 
     func finished(_ error: AntigravityOrbCLI.Failure?) {
         failure = error
-        // Retry promptly (20s) on failure (e.g. network reconnecting after screen wake), else every 5 min.
-        due = now().addingTimeInterval(error == nil ? Self.interval : Self.failureRetryInterval)
+        // Retry promptly (20s) on failure (e.g. network reconnecting after screen wake), else at configured interval.
+        due = now().addingTimeInterval(error == nil ? self.interval : Self.failureRetryInterval)
     }
 
     func reading(_ sample: OrbSample?, at date: Date, pending: Bool) -> UsageOrbReading {
@@ -62,7 +75,7 @@ extension OrbSample {
             }
         } else { r.status = "读取中" }
         r.notes.insert(pending ? "正在查询官方 agy CLI…" : (failure == nil
-            ? "每 5 分钟自动刷新 · 官方 agy CLI 实时额度"
+            ? "官方 agy CLI 实时额度"
             : "点击「立即刷新」重试，或稍后自动重试。"), at: 0)
         return r
     }

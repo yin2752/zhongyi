@@ -514,6 +514,17 @@ extension OrbSource {
     }
     #endif
 
+    private static let rotateLock = NSLock()
+    private static nonisolated(unsafe) var lastProactiveRotateAt: Date = .distantPast
+
+    private static func shouldProactivelyRotate(now: Date = Date()) -> Bool {
+        Self.rotateLock.lock()
+        defer { Self.rotateLock.unlock() }
+        guard now.timeIntervalSince(Self.lastProactiveRotateAt) >= 20 * 60 else { return false }
+        Self.lastProactiveRotateAt = now
+        return true
+    }
+
     private static func rotateGoogleCookies(_ existingCookie: String) async -> String? {
         guard let url = URL(string: "https://accounts.google.com/RotateCookies") else { return nil }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
@@ -523,6 +534,10 @@ extension OrbSource {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("https://accounts.google.com", forHTTPHeaderField: "Origin")
         req.setValue("https://accounts.google.com/", forHTTPHeaderField: "Referer")
+        req.setValue("1", forHTTPHeaderField: "X-Same-Domain")
+        req.setValue(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
+            forHTTPHeaderField: "User-Agent")
         req.httpBody = Data(#"[000,"-0000000000000000000"]"#.utf8)
 
         let session = Self.makeEphemeralSession()
@@ -612,7 +627,14 @@ extension OrbSource {
         allowRotateFallback: Bool = true) async throws -> (sample: OrbSample, finalCookie: String)
     {
         do {
-            return try await Self.fetchGeminiWithCookieOnce(rawCookie, persistRotation: persistRotation)
+            var outcome = try await Self.fetchGeminiWithCookieOnce(rawCookie, persistRotation: persistRotation)
+            if persistRotation, Self.shouldProactivelyRotate() {
+                if let rotated = await Self.rotateGoogleCookies(outcome.finalCookie), rotated != outcome.finalCookie {
+                    outcome.finalCookie = rotated
+                    outcome.sample.updatedSecret = rotated
+                }
+            }
+            return outcome
         } catch let err as OrbFetchError {
             guard allowRotateFallback, case .authExpired = err else { throw err }
             let normalized = Self.normalizeGeminiCookie(rawCookie)
