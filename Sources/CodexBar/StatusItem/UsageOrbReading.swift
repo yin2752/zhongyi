@@ -1,6 +1,51 @@
 import CodexBarCore
 import Foundation
 
+enum AntigravityDisplayMetric: String, CaseIterable, Sendable {
+    case geminiMin
+    case gemini5h
+    case geminiWeekly
+    case allMin
+    case claudeMin
+
+    var menuTitle: String {
+        switch self {
+        case .geminiMin: "Gemini 最低（5小时/每周 · 默认）"
+        case .gemini5h: "仅 Gemini · 5小时"
+        case .geminiWeekly: "仅 Gemini · 每周"
+        case .allMin: "全部四项最低（含 Claude/GPT）"
+        case .claudeMin: "仅 Claude/GPT 最低"
+        }
+    }
+
+    var shortCaption: String {
+        switch self {
+        case .geminiMin: "官方 agy CLI · Gemini"
+        case .gemini5h: "官方 agy CLI · Gemini 5小时"
+        case .geminiWeekly: "官方 agy CLI · Gemini 每周"
+        case .allMin: "官方 agy CLI · 全部最低"
+        case .claudeMin: "官方 agy CLI · Claude/GPT"
+        }
+    }
+
+    func matches(_ window: UsageOrbReading.QuotaWindow) -> Bool {
+        let id = window.id.lowercased()
+        let title = window.title.lowercased()
+        let isGemini = id.contains("gemini") || (title.contains("gemini") && !title.contains("claude") && !title.contains("gpt"))
+        let isClaude = id.contains("3p") || id.contains("claude") || id.contains("gpt") || title.contains("claude") || title.contains("gpt")
+        let is5h = id.contains("5h") || id.contains("session") || title.contains("5小时") || title.contains("5-hour")
+        let isWeekly = id.contains("weekly") || title.contains("每周")
+
+        switch self {
+        case .geminiMin: return isGemini
+        case .gemini5h: return isGemini && is5h
+        case .geminiWeekly: return isGemini && isWeekly
+        case .allMin: return true
+        case .claudeMin: return isClaude
+        }
+    }
+}
+
 struct UsageOrbReading: Equatable, Sendable {
     enum Band: Equatable { case low, medium, high, neutral }
     struct QuotaWindow: Equatable, Sendable, Identifiable {
@@ -104,6 +149,29 @@ struct UsageOrbReading: Equatable, Sendable {
     }
 
     var value: String { self.percent.map(Self.formatted) ?? "—" }
+
+    func applyingAntigravityMetric(_ metric: AntigravityDisplayMetric) -> UsageOrbReading {
+        guard self.provider == .antigravity, !self.windows.isEmpty else { return self }
+        let matched = self.windows.filter { metric.matches($0) }
+        let pool = matched.isEmpty ? self.windows : matched
+        guard let minimum = pool.map(\.remainingPercent).min() else { return self }
+        var updated = UsageOrbReading(
+            provider: self.provider,
+            source: metric.shortCaption,
+            timestamp: self.timestamp,
+            percent: minimum,
+            walletLine: self.walletLine,
+            status: self.status,
+            windows: self.windows,
+            notes: self.notes)
+        switch updated.band {
+        case .low: updated.status = "低 · <30%"
+        case .medium: updated.status = "中 · 30–<70%"
+        case .high: updated.status = "高 · ≥70%"
+        case .neutral: break
+        }
+        return updated
+    }
 
     static func make(
         _ provider: UsageProvider, source: String?, snapshot: UsageSnapshot?,

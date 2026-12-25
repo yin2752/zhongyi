@@ -298,6 +298,7 @@ private final class DesktopDetailPanel: NSPanel {
 final class FourOrbController: NSObject {
     private static let layoutKey = "fourOrbs.desktop.layout"
     private static let iconStyleKey = "fourOrbs.desktop.iconStyle"
+    private static let antigravityMetricKey = "fourOrbs.antigravity.displayMetric"
 
     /// Native macOS desktop widget layer (identical to NotificationCenter desktop widgets).
     private static var desktopWidgetLevel: NSWindow.Level {
@@ -314,6 +315,7 @@ final class FourOrbController: NSObject {
 
     private var layout: DesktopWidgetLayout
     private var iconStyle: DesktopWidgetIconStyle
+    private var antigravityMetric: AntigravityDisplayMetric
     private var selected: UsageProvider?
     private var hovered: UsageProvider?
     private var readings = OrbExamples.rows(false)
@@ -341,6 +343,8 @@ final class FourOrbController: NSObject {
             .flatMap(DesktopWidgetLayout.init(rawValue:)) ?? .grid2x2
         self.iconStyle = UserDefaults.standard.string(forKey: Self.iconStyleKey)
             .flatMap(DesktopWidgetIconStyle.init(rawValue:)) ?? .statusLogo
+        self.antigravityMetric = UserDefaults.standard.string(forKey: Self.antigravityMetricKey)
+            .flatMap(AntigravityDisplayMetric.init(rawValue:)) ?? .geminiMin
         super.init()
 
         NotificationCenter.default.addObserver(
@@ -843,6 +847,18 @@ final class FourOrbController: NSObject {
         freqItem.submenu = freqMenu
         menu.addItem(freqItem)
 
+        let agMetricItem = NSMenuItem(title: "反重力主显指标", action: nil, keyEquivalent: "")
+        let agMetricMenu = NSMenu()
+        for option in AntigravityDisplayMetric.allCases {
+            let item = NSMenuItem(title: option.menuTitle, action: #selector(self.selectAntigravityMetricAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option.rawValue
+            item.state = self.antigravityMetric == option ? .on : .off
+            agMetricMenu.addItem(item)
+        }
+        agMetricItem.submenu = agMetricMenu
+        menu.addItem(agMetricItem)
+
         let connMenuItem = NSMenuItem(title: "连接管理", action: nil, keyEquivalent: "")
         let submenu = NSMenu()
         for provider in UsageOrbReading.order {
@@ -904,6 +920,14 @@ final class FourOrbController: NSObject {
         self.links.setRefreshInterval(chosen.seconds)
     }
 
+    @objc private func selectAntigravityMetricAction(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let chosen = AntigravityDisplayMetric(rawValue: raw) else { return }
+        self.antigravityMetric = chosen
+        self.defaults.set(chosen.rawValue, forKey: Self.antigravityMetricKey)
+        self.update()
+    }
+
     @objc private func toggleProviderConnection(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let provider = UsageOrbReading.order.first(where: { $0.rawValue == raw }) else { return }
@@ -934,8 +958,14 @@ final class FourOrbController: NSObject {
 
     // MARK: - Refresh & Lifecycle
 
+    private func currentReadings() -> [UsageOrbReading] {
+        let base = self.demo ? OrbExamples.rows(true) : self.links.rows()
+        let metric = self.antigravityMetric
+        return base.map { $0.applyingAntigravityMetric(metric) }
+    }
+
     private func update() {
-        self.readings = self.demo ? OrbExamples.rows(true) : self.links.rows()
+        self.readings = self.currentReadings()
         self.widgetHost?.rootView = self.makeWidgetView()
         if self.detailPanel?.isVisible == true {
             self.renderDetailPanel()
@@ -950,7 +980,7 @@ final class FourOrbController: NSObject {
                 self.syncSystemAppearance()
                 self.links.tick()
                 if !self.demo {
-                    let next = self.links.rows()
+                    let next = self.currentReadings()
                     if next != self.readings || self.detailPanel?.isVisible == true {
                         self.readings = next
                         self.widgetHost?.rootView = self.makeWidgetView()

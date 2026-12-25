@@ -13,7 +13,7 @@
 - **原生桌面层贴合**：取消菜单栏常驻条，直接固定在 macOS 系统桌面小组件同层级，支持任意拖动并自动记忆位置，不干扰日常窗口操作。
 - **白天 / 夜间自动适配**：实时跟随 macOS 浅色 / 深色外观自动切换液态玻璃质感与高光描边，与系统自带日历、天气、电池小组件融为一体。
 - **双布局 + 双图标样式**：右键菜单可随时切换 **2 × 2 方形小组件（164×164 pt）** 与 **1 × 4 横排宽条（344×96 pt）**，并支持在「原通知栏放大图标」与「四球光环样式」间切换。
-- **平时极简，点击看详情**：桌面常驻仅显示四枚带颜色状态的图标与剩余百分比数字（绿 ≥70%、黄 30–70%、红 <30%）；单击任意图标展开详情悬浮卡片，查看各时间窗口（5 小时 / 每周）进度条与重置倒计时。
+- **平时极简，点击看详情**：桌面常驻仅显示四枚带颜色状态的图标与剩余百分比数字（绿 ≥70%、黄 30–70%、红 <30%）；反重力图标默认显示常用 Gemini 组的最低剩余值（右键菜单可切换为仅看 5 小时 / 仅看每周 / 全部四项最低 / Claude/GPT），单击任意图标展开详情悬浮卡片即可查看全部窗口进度条与重置倒计时。
 - **Gemini Chrome 自动续期与秒刷新**：Chrome 模式下缓存 Google 返回的 `Set-Cookie` 续期结果并在短期令牌过期时自动尝试 `RotateCookies` 保活；监听 Chrome 启动与切换事件，打开 Chrome 后自动秒刷新 Gemini 额度，并在需要时提供一键跳转 Chrome 用量页恢复按钮。
 - **可调实时刷新与息屏亮屏自动刷新**：默认每 **1 分钟** 自动刷新（右键菜单可切换 `30 秒 / 1 分钟 / 2 分钟 / 5 分钟`），并禁用后台 App Nap 定时器延迟；点击任意图标展开详情、切回桌面或息屏亮屏解锁时自动触发最新查询，网络未就绪时自动短间隔重试并保留最近有效值。
 - **开机自启与无弹窗持久化**：手动凭据与续期缓存保存在仅当前用户可读写的 `0600` 本机私有文件（`~/Library/Application Support/CodexBarFourOrbs/credentials.json`），重启自动恢复且彻底避免自签名 App 反复弹出钥匙串密码框。
@@ -29,7 +29,7 @@
 
 ## 快速安装（推荐直接下载 Release）
 
-1. 前往本仓库右侧 [**Releases**](https://github.com/yin2752/zhongyi/releases) 下载最新的 `CodexBar-Four-Orbs-v5.7-macOS-arm64.zip`。
+1. 前往本仓库右侧 [**Releases**](https://github.com/yin2752/zhongyi/releases) 下载最新的 `CodexBar-Four-Orbs-v5.8-macOS-arm64.zip`。
 2. 解压后将 **`CodexBar Four Orbs.app`** 拖入 **`/Applications`（应用程序）** 文件夹。
 3. 首次打开若提示来自未识别开发者，右键点击 App 选择「打开」，或在终端执行：
    ```bash
@@ -61,7 +61,7 @@ chmod +x scripts/package-app.sh
 ./scripts/package-app.sh release
 ```
 
-打包产物将生成在 `dist/CodexBar Four Orbs.app` 及 `dist/CodexBar-Four-Orbs-v5.7-macOS-arm64.zip`。
+打包产物将生成在 `dist/CodexBar Four Orbs.app` 及 `dist/CodexBar-Four-Orbs-v5.8-macOS-arm64.zip`。
 
 ## 扩展更多 AI 模型
 
