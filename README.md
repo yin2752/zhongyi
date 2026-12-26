@@ -14,7 +14,7 @@
 - **白天 / 夜间自动适配**：实时跟随 macOS 浅色 / 深色外观自动切换液态玻璃质感与高光描边，与系统自带日历、天气、电池小组件融为一体。
 - **双布局 + 双图标样式**：右键菜单可随时切换 **2 × 2 方形小组件（164×164 pt）** 与 **1 × 4 横排宽条（344×96 pt）**，并支持在「原通知栏放大图标」与「四球光环样式」间切换。
 - **平时极简，点击看详情**：桌面常驻仅显示四枚带颜色状态的图标与剩余百分比数字（绿 ≥70%、黄 30–70%、红 <30%）；反重力图标默认显示常用 Gemini 组的最低剩余值（右键菜单可切换为仅看 5 小时 / 仅看每周 / 全部四项最低 / Claude/GPT），单击任意图标展开详情悬浮卡片即可查看全部窗口进度条与重置倒计时。
-- **Gemini Chrome 自动续期与秒刷新**：Chrome 模式下缓存 Google 返回的 `Set-Cookie` 续期结果并在短期令牌过期时自动尝试 `RotateCookies` 保活；监听 Chrome 启动与切换事件，打开 Chrome 后自动秒刷新 Gemini 额度，并在需要时提供一键跳转 Chrome 用量页恢复按钮。
+- **Gemini 内置独立持久会话**：内置轻量 `WKWebView` 独立登录 Google 账号（等同于独立 Safari 登录态），不依赖 Chrome 且不受 Chrome DBSC 硬件密钥轮换影响；平时直接复用 WebKit Cookie 走高速接口（0 闲置内存/CPU），短期令牌过期时后台临时拉起隐藏 WebKit 自动续期并立刻释放。
 - **可调实时刷新与息屏亮屏自动刷新**：默认每 **1 分钟** 自动刷新（右键菜单可切换 `30 秒 / 1 分钟 / 2 分钟 / 5 分钟`），并禁用后台 App Nap 定时器延迟；点击任意图标展开详情、切回桌面或息屏亮屏解锁时自动触发最新查询，网络未就绪时自动短间隔重试并保留最近有效值。
 - **开机自启与无弹窗持久化**：手动凭据与续期缓存保存在仅当前用户可读写的 `0600` 本机私有文件（`~/Library/Application Support/CodexBarFourOrbs/credentials.json`），重启自动恢复且彻底避免自签名 App 反复弹出钥匙串密码框。
 
@@ -22,14 +22,14 @@
 
 | 模型 | 数据来源 | 说明 |
 | --- | --- | --- |
-| **Gemini** | Chrome 自动同步 / 手动 Cookie | 读取 `gemini.google.com/usage` 的 5 小时与每周剩余额度；支持 Set-Cookie 自动续期 |
+| **Gemini** | 内置独立 WebKit 会话（推荐）/ 手动 Cookie | 在内置登录窗口登录一次 Google 账号即长期保活，独立于 Chrome 不受 DBSC 轮换影响，免全盘权限、零钥匙串弹窗 |
 | **Antigravity** | 官方 `agy usage --json` CLI | 实时读取 Gemini 5h / 每周、Claude/GPT 5h / 每周四组配额 |
 | **Codex / ChatGPT** | 本机 `~/.codex/auth.json` | 仅读取 OAuth 令牌请求 `chatgpt.com/backend-api/wham/usage` |
 | **DeepSeek** | 手动填写 API Key | 请求 `api.deepseek.com/user/balance`，按 `¥100 = 100%` 用户基准换算百分比 |
 
 ## 快速安装（推荐直接下载 Release）
 
-1. 前往本仓库右侧 [**Releases**](https://github.com/yin2752/zhongyi/releases) 下载最新的 `CodexBar-Four-Orbs-v5.8-macOS-arm64.zip`。
+1. 前往本仓库右侧 [**Releases**](https://github.com/yin2752/zhongyi/releases) 下载最新的 `CodexBar-Four-Orbs-v5.9-macOS-arm64.zip`。
 2. 解压后将 **`CodexBar Four Orbs.app`** 拖入 **`/Applications`（应用程序）** 文件夹。
 3. 首次打开若提示来自未识别开发者，右键点击 App 选择「打开」，或在终端执行：
    ```bash
@@ -42,13 +42,12 @@
 
 点击桌面组件左上角的 **Gemini 图标** 打开详情卡片，提供两种方式：
 
-- **方式一：从 Chrome 自动同步（推荐）**
-  - 先确保 Chrome 中已登录 [gemini.google.com/usage](https://gemini.google.com/usage)。
-  - macOS 26/27 对 Chrome 数据目录有系统隐私保护：点击详情卡片里的 **「打开完全磁盘访问权限设置」**，将 `CodexBar Four Orbs.app` 加入并开启「完全磁盘访问权限」后重开组件。
-  - 若系统弹出访问 **「Chrome Safe Storage」** 的钥匙串确认，点一次 **「始终允许」** 即可长期自动刷新。
-- **方式二：手动粘贴 Cookie（无需全盘权限）**
-  - 在 Chrome 打开 `gemini.google.com/usage` → `⌘+Option+I` → **Network** → 选 **`All`** → `⌘+R` 刷新 → 搜索 **`executeQuery`** → 复制请求头中的 `Cookie:` 值。
-  - 点组件里 Gemini 详情卡片的 **「更新/切换」** 粘贴保存即可。
+- **方式一：内置窗口登录（推荐 · 长期独立保活，免权限、零弹窗）**
+  - 点击 Gemini 详情卡片里的蓝色按钮 **「内置窗口登录 Gemini（推荐 · 长期保活）」**（或点「更新/切换」→「内置窗口登录 Gemini」）。
+  - 在弹出的内置窗口里登录一次 Google 账号，看到 `gemini.google.com/usage` 用量页面后会自动识别并关闭窗口。
+  - 登录态独立保存在 App 自身的 WebKit 容器中，不依赖 Chrome、不需要完全磁盘访问权限、不弹钥匙串密码，关机重启与后续升级均自动保留；隔夜令牌过期时会在后台自动自愈续期。
+- **方式二：手动粘贴 Cookie（备选）**
+  - 在 Chrome 打开 `gemini.google.com/usage` → `⌘+Option+I` → **Network** → 选 **`Doc`** → `⌘+R` 刷新 → 点 `usage` → 复制 `Request Headers` 中的 `cookie:` 值粘贴保存（注意：Chrome 159 会定期用硬件密钥轮换令牌，手动复制的 Cookie 较容易在 1~2 小时后被 Chrome 顶掉，建议优先使用方式一）。
 
 ## 从源码编译打包
 
@@ -61,7 +60,7 @@ chmod +x scripts/package-app.sh
 ./scripts/package-app.sh release
 ```
 
-打包产物将生成在 `dist/CodexBar Four Orbs.app` 及 `dist/CodexBar-Four-Orbs-v5.8-macOS-arm64.zip`。
+打包产物将生成在 `dist/CodexBar Four Orbs.app` 及 `dist/CodexBar-Four-Orbs-v5.9-macOS-arm64.zip`。
 
 ## 扩展更多 AI 模型
 

@@ -43,6 +43,7 @@ enum OrbFetchError: Error, Equatable, Sendable {
     case noUsageWindows
     case parseError
     case networkError
+    case webViewSignInRequired
     case chromeDiskAccessDenied
     case chromeKeychainDenied
     case chromeCookiesUnavailable
@@ -61,7 +62,7 @@ enum OrbFetchError: Error, Equatable, Sendable {
             return ("Cookie 格式有误", "请粘贴纯 Cookie 值（不含换行，格式如 __Secure-1PSID=...），或改用「从 Chrome 自动同步」。")
         case .authExpired(let code):
             if provider == .gemini {
-                return ("Cookie 已失效", "Google 短期登录态已过期（HTTP \(code)）。打开 Chrome 访问一次 gemini.google.com/usage 即可自动恢复（组件检测到 Chrome 后会自动刷新），或点「更新/切换」手动更新 Cookie。")
+                return ("Cookie 已失效", "外部手动 Cookie 已被 Google/Chrome 轮换失效（HTTP \(code)）。建议点下方「内置窗口登录 Gemini」，使用独立持久会话长期保活，不再受 Chrome 影响。")
             }
             return ("认证失效", "服务端返回 HTTP \(code)，请检查登录状态或 API Key 后重试。")
         case .verificationRequired:
@@ -76,6 +77,8 @@ enum OrbFetchError: Error, Equatable, Sendable {
             return ("响应解析失败", "接口返回结构变化或非预期内容，请点刷新重试或更新 Cookie。")
         case .networkError:
             return ("网络连接失败", "无法连接到服务端，请检查网络或代理后点击立即刷新。")
+        case .webViewSignInRequired:
+            return ("需要登录 Gemini", "请点下方「内置窗口登录 Gemini」登录一次 Google 账号。独立持久会话不依赖 Chrome，无需系统磁盘权限，也不会弹钥匙串密码。")
         case .chromeDiskAccessDenied:
             return ("需要完全磁盘访问权限", "macOS 保护了 Chrome 的 Cookie 目录。请点下方「打开磁盘权限」，在「完全磁盘访问权限」中勾选或添加「CodexBar Four Orbs」后重启组件即可自动同步；也可点「更新/切换」改用手动粘贴 Cookie。")
         case .chromeKeychainDenied:
@@ -89,12 +92,13 @@ enum OrbFetchError: Error, Equatable, Sendable {
 }
 
 enum OrbSource {
+    static let webViewSessionSentinel = "__WEBVIEW_PERSISTENT_SESSION__"
     static let chromeSyncSentinel = "__CHROME_AUTO_SYNC__"
     enum Failure: Error { case unavailable }
 
     static func notice(_ p: UsageProvider) -> String {
         switch p {
-        case .gemini: "支持「从 Chrome 自动同步」（推荐，避免 Google 定期轮换导致失效）或手动粘贴 gemini.google.com 网页 Cookie 值。"
+        case .gemini: "推荐使用「内置独立登录会话」：仅需在内置窗口登录一次 Google，自动保活，不依赖 Chrome、免全盘权限、零钥匙串弹窗。"
         case .antigravity: "通过本机官方 agy CLI 读取 Antigravity 实时额度。"
         case .codex: "从 ~/.codex/auth.json 读取 Codex OAuth 访问令牌及账户 ID，仅发送到 chatgpt.com/backend-api/wham/usage。不会刷新令牌。"
         case .deepseek: "仅用手动提供的 DeepSeek API Key 请求 api.deepseek.com/user/balance。仅人民币余额按 ¥100 用户基准换算。"
@@ -649,6 +653,74 @@ extension OrbSource {
         }
     }
 
+    static func fetchGeminiWithCookieForWebSession(_ rawCookie: String) async throws -> (sample: OrbSample, incomingCookies: [HTTPCookie]) {
+        let normalized = Self.normalizeGeminiCookie(rawCookie)
+        guard !normalized.isEmpty, normalized.contains("="), normalized.utf8.allSatisfy({ (32...126).contains($0) }) else {
+            throw OrbFetchError.invalidCookieFormat
+        }
+        let session = Self.makeEphemeralSession()
+        defer { session.invalidateAndCancel() }
+
+        let prefixes = ["", "/u/1", "/u/2", "/u/3"]
+        var currentCookie = normalized
+        var collectedCookies: [HTTPCookie] = []
+        var lastError: OrbFetchError = .authExpired(401)
+
+        for prefix in prefixes {
+            try Task.checkCancellation()
+            let req = try Self.request(.gemini, token: currentCookie, geminiPrefix: prefix)
+            let bytes: Data
+            let response: URLResponse
+            do {
+                (bytes, response) = try await session.data(for: req)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw OrbFetchError.networkError
+            }
+            guard let http = response as? HTTPURLResponse else { throw OrbFetchError.networkError }
+
+            if let url = http.url, let headers = http.allHeaderFields as? [String: String] {
+                let incoming = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url)
+                if !incoming.isEmpty {
+                    collectedCookies.append(contentsOf: incoming)
+                    if let merged = Self.mergeSetCookies(existing: currentCookie, response: http) {
+                        currentCookie = merged
+                    }
+                }
+            }
+
+            let status = http.statusCode
+            if [301, 302, 303, 307, 308].contains(status) {
+                let location = (http.value(forHTTPHeaderField: "Location") ?? "").lowercased()
+                if location.contains("google.com/sorry") {
+                    throw OrbFetchError.verificationRequired
+                }
+                throw OrbFetchError.authExpired(status)
+            }
+            if status == 401 || status == 403 { throw OrbFetchError.authExpired(status) }
+            if status == 429 { throw OrbFetchError.rateLimited }
+            if status >= 500 { throw OrbFetchError.serverError(status) }
+            guard status == 200 else { throw OrbFetchError.serverError(status) }
+
+            switch Self.parseGeminiOutcome(bytes, at: Date()) {
+            case .success(let sample):
+                return (sample, collectedCookies)
+            case .deniedAccount:
+                lastError = .authExpired(403)
+                continue
+            case .noWindows:
+                lastError = .noUsageWindows
+                continue
+            case .authExpired:
+                throw OrbFetchError.authExpired(200)
+            case .invalid:
+                throw OrbFetchError.parseError
+            }
+        }
+        throw lastError
+    }
+
     static func load(_ p: UsageProvider, secret: String) async throws -> OrbSample {
         try Task.checkCancellation()
         func local(_ relative: String) throws -> Data {
@@ -660,6 +732,13 @@ extension OrbSource {
             return try statusLine(at: url)
         }
         if p == .gemini {
+            if secret == Self.webViewSessionSentinel {
+                #if os(macOS)
+                return try await GeminiWebSession.shared.fetchUsage()
+                #else
+                throw OrbFetchError.webViewSignInRequired
+                #endif
+            }
             if secret == Self.chromeSyncSentinel {
                 #if os(macOS)
                 let (chromeHeaders, cachedHeader): ([String], String?)

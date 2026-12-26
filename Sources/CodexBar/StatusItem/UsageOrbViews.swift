@@ -407,6 +407,7 @@ struct DesktopOrbDetailView: View {
     let onRefresh: () -> Void
     let onConnect: () -> Void
     let onReconfigure: (() -> Void)?
+    let onOpenWebViewLogin: (() -> Void)?
     let onOpenDiskAccess: (() -> Void)?
     let onOpenGeminiInChrome: (() -> Void)?
     let onDisconnect: () -> Void
@@ -540,7 +541,21 @@ struct DesktopOrbDetailView: View {
 
             if !self.showingDemo {
                 VStack(spacing: 7) {
-                    if let onOpenDiskAccess = self.onOpenDiskAccess {
+                    if let onOpenWebViewLogin = self.onOpenWebViewLogin {
+                        Button(action: onOpenWebViewLogin) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "person.badge.key.fill")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text("内置窗口登录 Gemini（推荐 · 长期保活）")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6.5)
+                            .background(Color.accentColor.opacity(0.82), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    } else if let onOpenDiskAccess = self.onOpenDiskAccess {
                         Button(action: onOpenDiskAccess) {
                             HStack(spacing: 6) {
                                 Image(systemName: "lock.shield")

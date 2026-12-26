@@ -56,9 +56,24 @@ import CodexBarCore
     var changed: (() -> Void)?
     var enabled: Set<UsageProvider> { Set(secrets.keys).union(cockpitActive || axReader != nil || automatic != nil || desktop != nil || importing ? [.antigravity] : []) }
     var pending: Set<UsageProvider> { Set(jobs.keys) }
+    var isGeminiWebViewSession: Bool { secrets[.gemini] == OrbSource.webViewSessionSentinel }
     var isGeminiChromeSync: Bool { secrets[.gemini] == OrbSource.chromeSyncSentinel }
     func needsFullDiskAccess(_ p: UsageProvider) -> Bool {
-        p == .gemini && failed[.gemini] == .chromeDiskAccessDenied
+        p == .gemini && isGeminiChromeSync && failed[.gemini] == .chromeDiskAccessDenied
+    }
+    func needsWebViewLogin(_ p: UsageProvider) -> Bool {
+        guard p == .gemini else { return false }
+        if !enabled.contains(.gemini) { return false }
+        guard let err = failed[.gemini] else { return false }
+        switch err {
+        case .webViewSignInRequired, .verificationRequired:
+            return true
+        case .authExpired:
+            // Offer 1-click switch to the built-in persistent WebKit session whenever manual/Chrome cookie expires.
+            return true
+        default:
+            return false
+        }
     }
     func needsChromeGeminiPage(_ p: UsageProvider) -> Bool {
         guard p == .gemini, isGeminiChromeSync, let err = failed[.gemini] else { return false }
@@ -121,7 +136,10 @@ import CodexBarCore
             authorize(.codex, value: "")
         }
         if isPreferredEnabled(.gemini, defaultValue: true), !enabled.contains(.gemini) {
-            if defaults.string(forKey: Self.geminiModeKey) == "chrome" {
+            let mode = defaults.string(forKey: Self.geminiModeKey)
+            if mode == "webview" {
+                authorize(.gemini, value: OrbSource.webViewSessionSentinel)
+            } else if mode == "chrome" {
                 authorize(.gemini, value: OrbSource.chromeSyncSentinel)
             } else {
                 Task { @MainActor [weak self] in
@@ -203,10 +221,10 @@ import CodexBarCore
             if p == .antigravity, let desktop { return desktop.reading(at:date) }
             if let sample = samples[p] {
                 var r = sample.reading(at: date)
-                if p == .gemini, isGeminiChromeSync {
+                if p == .gemini, (isGeminiWebViewSession || isGeminiChromeSync) {
                     r = UsageOrbReading(
                         provider: r.provider,
-                        source: "Chrome 自动同步",
+                        source: isGeminiWebViewSession ? "内置独立会话" : "Chrome 自动同步",
                         timestamp: r.timestamp,
                         percent: r.percent,
                         walletLine: r.walletLine,
@@ -221,8 +239,8 @@ import CodexBarCore
             }
             var r = p == .antigravity
                 ? UsageOrbReading(provider: p, source: "agy · statusLine", timestamp: nil)
-                : (p == .gemini && isGeminiChromeSync
-                    ? UsageOrbReading(provider: p, source: "Chrome 自动同步", timestamp: nil)
+                : (p == .gemini && (isGeminiWebViewSession || isGeminiChromeSync)
+                    ? UsageOrbReading(provider: p, source: isGeminiWebViewSession ? "内置独立会话" : "Chrome 自动同步", timestamp: nil)
                     : empty)
             if jobs[p] == nil, let err = failed[p] {
                 let msg = err.message(for: p)
@@ -239,9 +257,15 @@ import CodexBarCore
     func disconnect(_ p: UsageProvider) {
         setPreferredEnabled(p, false)
         if p == .gemini {
+            let wasWebView = isGeminiWebViewSession
             defaults.removeObject(forKey: Self.geminiModeKey)
             OrbKeychain.delete(.gemini)
             OrbKeychain.delete(account: OrbKeychain.geminiChromeCacheAccount)
+            #if os(macOS)
+            if wasWebView {
+                Task { await GeminiWebSession.shared.clearSession() }
+            }
+            #endif
         } else if p == .deepseek {
             OrbKeychain.delete(.deepseek)
         }
@@ -349,26 +373,39 @@ import CodexBarCore
         #endif
     }
 
+    func startGeminiWebViewLogin() {
+        #if os(macOS) && !COCKPIT_ONCE && !COCKPIT_REVIEW
+        GeminiWebSession.shared.presentLoginWindow { [weak self] in
+            guard let self else { return }
+            self.defaults.set("webview", forKey: Self.geminiModeKey)
+            OrbKeychain.delete(.gemini)
+            OrbKeychain.delete(account: OrbKeychain.geminiChromeCacheAccount)
+            self.setPreferredEnabled(.gemini, true)
+            self.replaceSecret(.gemini, value: OrbSource.webViewSessionSentinel)
+        }
+        #endif
+    }
+
     #if !COCKPIT_ONCE && !COCKPIT_REVIEW
     private func presentCredentialDialog(for p: UsageProvider) {
         let alert = NSAlert()
         alert.window.level = .modalPanel
         if p == .gemini {
             alert.messageText = "连接 Gemini App 聊天额度"
-            alert.informativeText = "方式一（推荐 · 零系统权限 / 零钥匙串弹窗）：在下方粘贴一次 gemini.google.com 的 Cookie 值，插件会保存在本机私有文件并自动续期保活。\n\n方式二：选择「从 Chrome 自动同步」（需在系统设置授予完全磁盘访问权限及 Chrome Safe Storage 钥匙串访问）。"
-            alert.addButton(withTitle: "使用手动 Cookie（推荐）")
-            alert.addButton(withTitle: "从 Chrome 自动同步")
+            alert.informativeText = "方式一（强烈推荐 · 永久独立保活）：点击下方「内置窗口登录 Gemini」，像 Safari 一样登录一次 Google 账号。独立会话不受 Chrome 轮换/关闭影响，免全盘权限、零钥匙串弹窗、重启自动保持。\n\n方式二：若不想在内置窗口登录，可在下方粘贴手动 Cookie 值："
+            alert.addButton(withTitle: "内置窗口登录 Gemini（推荐）")
+            alert.addButton(withTitle: "使用手动 Cookie")
             alert.addButton(withTitle: "取消")
         } else {
             alert.messageText = "连接 DeepSeek API 余额"
-            alert.informativeText = OrbSource.notice(p) + "\n\n输入后立即查询，之后每 5 分钟自动刷新。"
+            alert.informativeText = OrbSource.notice(p) + "\n\n输入后立即查询，之后自动刷新。"
             alert.addButton(withTitle: "连接并读取")
             alert.addButton(withTitle: "取消")
         }
 
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 330, height: 56))
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 28, width: 330, height: 26))
-        field.placeholderString = p == .gemini ? "粘贴 Cookie 值（可含或不含 Cookie: 前缀）" : "DeepSeek API Key（sk-...）"
+        field.placeholderString = p == .gemini ? "备选手动方式：粘贴 Cookie 值" : "DeepSeek API Key（sk-...）"
         let remember = NSButton(checkboxWithTitle: "保存到本机私有配置（重启自动恢复，不弹钥匙串）", target: nil, action: nil)
         remember.frame = NSRect(x: 0, y: 0, width: 330, height: 22)
         remember.state = .on
@@ -381,14 +418,11 @@ import CodexBarCore
 
         let response = alert.runModal()
         if p == .gemini {
-            if response == .alertSecondButtonReturn {
-                defaults.set("chrome", forKey: Self.geminiModeKey)
-                OrbKeychain.delete(.gemini)
-                setPreferredEnabled(.gemini, true)
-                replaceSecret(.gemini, value: OrbSource.chromeSyncSentinel)
+            if response == .alertFirstButtonReturn {
+                self.startGeminiWebViewLogin()
                 return
             }
-            guard response == .alertFirstButtonReturn else { return }
+            guard response == .alertSecondButtonReturn else { return }
             let value = OrbSource.normalizeGeminiCookie(field.stringValue)
             guard !value.isEmpty else { return }
             defaults.set("manual", forKey: Self.geminiModeKey)
@@ -594,6 +628,7 @@ import CodexBarCore
             if let result, result.provider == p {
                 if let rotated = result.updatedSecret,
                    self.secrets[p] != OrbSource.chromeSyncSentinel,
+                   self.secrets[p] != OrbSource.webViewSessionSentinel,
                    rotated != self.secrets[p]
                 {
                     self.secrets[p] = rotated

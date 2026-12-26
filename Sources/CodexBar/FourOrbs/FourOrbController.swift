@@ -646,6 +646,10 @@ final class FourOrbController: NSObject {
                 self.links.reconfigure(provider)
                 self.update()
             } : nil,
+            onOpenWebViewLogin: self.links.needsWebViewLogin(provider) ? { [weak self] in
+                self?.dismissDetail()
+                self?.links.startGeminiWebViewLogin()
+            } : nil,
             onOpenDiskAccess: self.links.needsFullDiskAccess(provider) ? {
                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
                     NSWorkspace.shared.open(url)
